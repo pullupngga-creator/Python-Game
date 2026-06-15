@@ -1,0 +1,6 @@
+"""PYKILLER – Space Shooter entry point."""
+
+from game.core import main
+
+if __name__ == "__main__":
+    main()
