@@ -81,3 +81,31 @@ HUD_BAR_W = 210
 HUD_BAR_H = 16
 HUD_BAR_X = 18
 HUD_BAR_Y = 18
+
+# ── Power-ups ───────────────────────────────────────────────────────────────────
+POWERUP_DROP_CHANCE = 0.15  # 15% chance on enemy kill
+POWERUP_HEALTH_RESTORE = 25
+POWERUP_SPEED_MULT = 1.5
+POWERUP_SPREAD_ANGLE = 15  # degrees for spread shot
+
+# ── Boss ───────────────────────────────────────────────────────────────────────
+BOSS_W, BOSS_H = 80, 90
+BOSS_HP_BASE = 200
+BOSS_TARGET_Y = 100
+
+# ── Entity boundary margin ─────────────────────────────────────────────────────
+ENTITY_BOUNDARY_MARGIN = 20  # off-screen margin for alive checks
+
+# ── Gameplay timing ─────────────────────────────────────────────────────────────
+TRANSITION_SPEED = 15  # alpha change per frame for transitions
+TUTORIAL_DURATION = 300  # frames (5 seconds at 60 FPS)
+COMBO_TIMEOUT = 90  # frames (1.5 seconds at 60 FPS)
+
+# ── Physics ─────────────────────────────────────────────────────────────────────
+PARTICLE_GRAVITY = 0.09
+PARTICLE_FRICTION = 0.97
+
+# ── Boss HP bar ─────────────────────────────────────────────────────────────────
+BOSS_BAR_W = 400
+BOSS_BAR_H = 12
+BOSS_BAR_Y = 60
