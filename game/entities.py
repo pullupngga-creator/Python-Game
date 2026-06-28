@@ -22,10 +22,27 @@ from .constants import (
 )
 from .config import GameConfig
 from .powerups import PowerUpType
-from .rendering import _draw_enemy, _draw_player, _draw_scout, _draw_bomber, _draw_sniper
+from .rendering import _draw_enemy, _draw_player, _draw_scout, _draw_bomber, _draw_sniper, surface_cache
 
 
 # ── Starfield ──────────────────────────────────────────────────────────────────
+# Pre-rendered star dot surfaces cached per (size, brightness) pair.
+_STAR_DOT_CACHE: dict[tuple[int, int], pygame.Surface] = {}
+
+
+def _get_star_dot(size: int, bright: int) -> pygame.Surface:
+    """Return a cached star dot surface."""
+    key = (size, bright)
+    surf = _STAR_DOT_CACHE.get(key)
+    if surf is None:
+        c = (min(255, bright), min(255, bright), min(255, bright + 30))
+        d = size * 2 + 1
+        surf = pygame.Surface((d, d), pygame.SRCALPHA)
+        pygame.draw.circle(surf, c, (size, size), size)
+        _STAR_DOT_CACHE[key] = surf
+    return surf
+
+
 class Star:
     __slots__ = ("x", "y", "speed", "size", "bright", "layer")
 
@@ -60,11 +77,19 @@ class Star:
         pygame.draw.circle(surf, c, (int(self.x), int(self.y)), self.size)
 
 
+def draw_star_layer(surf: pygame.Surface, stars: list[Star], layer: int) -> None:
+    """Batch-draw all stars of a given layer using cached dot surfaces."""
+    for s in stars:
+        if s.layer == layer:
+            dot = _get_star_dot(s.size, s.bright)
+            surf.blit(dot, (int(s.x) - s.size, int(s.y) - s.size))
+
+
 # ── Nebulae ───────────────────────────────────────────────────────────────────
 class Nebula:
     """Large semi-transparent colored circles for depth effect."""
     
-    __slots__ = ("x", "y", "radius", "color", "dx", "dy")
+    __slots__ = ("x", "y", "radius", "color", "dx", "dy", "_cached_surf")
     
     # Nebula color palette (purple/blue/pink)
     NEBULA_COLORS = [
@@ -82,6 +107,18 @@ class Nebula:
         self.color = random.choice(self.NEBULA_COLORS)
         self.dx = random.uniform(-0.2, 0.2)
         self.dy = random.uniform(0.1, 0.4)
+        # Pre-render nebula surface once
+        self._cached_surf = self._build_surface(self.radius, self.color)
+
+    @staticmethod
+    def _build_surface(radius: float, color: tuple) -> pygame.Surface:
+        """Build a cached nebula surface."""
+        r_int = int(radius)
+        s = pygame.Surface((r_int * 2, r_int * 2), pygame.SRCALPHA)
+        r, g, b = color
+        pygame.draw.circle(s, (r, g, b, 30), (r_int, r_int), r_int)
+        pygame.draw.circle(s, (r, g, b, 20), (r_int, r_int), int(r_int * 0.7))
+        return s
     
     def update(self) -> None:
         self.x += self.dx
@@ -96,15 +133,27 @@ class Nebula:
             self.y = -self.radius
     
     def draw(self, surf: pygame.Surface) -> None:
-        # Draw with additive blending for glow effect
-        s = pygame.Surface((int(self.radius * 2), int(self.radius * 2)), pygame.SRCALPHA)
-        r, g, b = self.color
-        pygame.draw.circle(s, (r, g, b, 30), (int(self.radius), int(self.radius)), int(self.radius))
-        pygame.draw.circle(s, (r, g, b, 20), (int(self.radius), int(self.radius)), int(self.radius * 0.7))
-        surf.blit(s, (self.x - self.radius, self.y - self.radius), special_flags=pygame.BLEND_ADD)
+        # Blit from pre-rendered cache instead of creating surface each frame
+        surf.blit(
+            self._cached_surf,
+            (int(self.x - self.radius), int(self.y - self.radius)),
+            special_flags=pygame.BLEND_ADD,
+        )
 
 
 # ── Shockwave ─────────────────────────────────────────────────────────────────
+# Pre-render a unit shockwave ring that gets scaled at draw time.
+_SHOCKWAVE_BASE_SIZE = 128
+
+def _build_shockwave_base() -> pygame.Surface:
+    """Build a base shockwave ring surface for scaling."""
+    size = _SHOCKWAVE_BASE_SIZE
+    surf = pygame.Surface((size, size), pygame.SRCALPHA)
+    center = size // 2
+    pygame.draw.circle(surf, (255, 255, 255, 255), (center, center), center - 1, 3)
+    return surf
+
+
 class Shockwave:
     """Expanding circle outline that fades over time."""
     
@@ -129,10 +178,18 @@ class Shockwave:
     def draw(self, surf: pygame.Surface) -> None:
         alpha = int(255 * (self.life / self.max_life))
         if alpha > 0:
-            s = pygame.Surface((int(self.radius * 2), int(self.radius * 2)), pygame.SRCALPHA)
-            r, g, b = self.color
-            pygame.draw.circle(s, (r, g, b, alpha), (int(self.radius), int(self.radius)), int(self.radius), 2)
-            surf.blit(s, (self.x - self.radius, self.y - self.radius))
+            # Use cached base surface and scale, instead of creating new surface each frame
+            base = surface_cache.get_or_create("shockwave_base", _build_shockwave_base)
+            target_size = int(self.radius * 2)
+            if target_size > 2:
+                scaled = pygame.transform.scale(base, (target_size, target_size))
+                scaled.set_alpha(alpha)
+                # Tint with color
+                tint = pygame.Surface((target_size, target_size), pygame.SRCALPHA)
+                r, g, b = self.color
+                tint.fill((r, g, b, 0))
+                scaled.blit(tint, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+                surf.blit(scaled, (int(self.x - self.radius), int(self.y - self.radius)))
 
 
 # ── Particle ───────────────────────────────────────────────────────────────────
@@ -174,6 +231,164 @@ class Particle:
         pygame.draw.circle(surf, c, (int(self.x), int(self.y)), sz)
 
 
+# ── Pre-rendered particle dot surfaces (keyed by (r,g,b,size)) ─────────────────
+_PARTICLE_DOT_CACHE: dict[tuple[int, int, int, int], pygame.Surface] = {}
+
+
+def _get_particle_dot(r: int, g: int, b: int, size: int) -> pygame.Surface:
+    """Return a cached filled-circle surface for a particle."""
+    key = (r, g, b, size)
+    surf = _PARTICLE_DOT_CACHE.get(key)
+    if surf is None:
+        # Keep cache bounded
+        if len(_PARTICLE_DOT_CACHE) > 512:
+            _PARTICLE_DOT_CACHE.clear()
+        d = size * 2 + 1
+        surf = pygame.Surface((d, d), pygame.SRCALPHA)
+        pygame.draw.circle(surf, (r, g, b, 255), (size, size), size)
+        _PARTICLE_DOT_CACHE[key] = surf
+    return surf
+
+
+# ── Damage Numbers ─────────────────────────────────────────────────────────────
+
+class DamageNumber:
+    """Floating score text that pops outward from a hit point.
+
+    Velocity is initialised from the bullet's direction so the number
+    flies away from the impact rather than always floating upward.
+    Velocity decays by 0.88× each frame so the pop is snappy and the
+    drift short-lived.  Alpha fades linearly from full to zero over
+    ``max_life`` frames.
+    """
+
+    __slots__ = ("text", "x", "y", "vx", "vy", "color", "life", "max_life")
+
+    #: Velocity decay factor applied every frame.
+    _DECAY: float = 0.88
+    #: Initial speed in pixels-per-frame.
+    _SPEED: float = 3.8
+
+    def __init__(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        bullet_dx: float,
+        bullet_dy: float,
+        color: tuple,
+        life: int = 42,
+    ) -> None:
+        self.text = text
+        self.x = x
+        self.y = y
+        self.color = color
+        self.life = life
+        self.max_life = life
+
+        # Derive outward direction from the bullet's velocity vector.
+        # Normalise, then scale to _SPEED.
+        mag = math.sqrt(bullet_dx * bullet_dx + bullet_dy * bullet_dy)
+        if mag < 0.001:
+            # Fallback: float straight up when direction is unknown.
+            self.vx = 0.0
+            self.vy = -self._SPEED
+        else:
+            self.vx = (bullet_dx / mag) * self._SPEED
+            self.vy = (bullet_dy / mag) * self._SPEED
+
+    @property
+    def alive(self) -> bool:
+        return self.life > 0
+
+    def update(self) -> None:
+        self.x += self.vx
+        self.y += self.vy
+        self.vx *= self._DECAY
+        self.vy *= self._DECAY
+        self.life -= 1
+
+
+# Pre-keyed font surface cache for damage number text
+_DMG_TEXT_CACHE: dict[tuple[str, tuple, int], pygame.Surface] = {}
+
+
+def _get_dmg_surf(
+    text: str,
+    color: tuple,
+    alpha: int,
+    font: pygame.font.Font,
+) -> pygame.Surface:
+    """Return a cached (or freshly rendered) damage-number text surface."""
+    # Round alpha to 8-step buckets to limit cache churn.
+    alpha_bucket = (alpha // 8) * 8
+    key = (text, color, alpha_bucket)
+    surf = _DMG_TEXT_CACHE.get(key)
+    if surf is None:
+        if len(_DMG_TEXT_CACHE) > 256:
+            _DMG_TEXT_CACHE.clear()
+        r, g, b = color[0], color[1], color[2]
+        fade_r = int(r * alpha_bucket / 255)
+        fade_g = int(g * alpha_bucket / 255)
+        fade_b = int(b * alpha_bucket / 255)
+        surf = font.render(text, True, (fade_r, fade_g, fade_b))
+        _DMG_TEXT_CACHE[key] = surf
+    return surf
+
+
+def draw_damage_numbers(
+    surf: pygame.Surface,
+    numbers: list[DamageNumber],
+    font: pygame.font.Font,
+) -> None:
+    """Batch-draw all live damage numbers onto *surf*."""
+    for dn in numbers:
+        alpha = int(255 * (dn.life / dn.max_life))
+        if alpha <= 0:
+            continue
+        text_surf = _get_dmg_surf(dn.text, dn.color, alpha, font)
+        surf.blit(
+            text_surf,
+            (int(dn.x) - text_surf.get_width() // 2,
+             int(dn.y) - text_surf.get_height() // 2),
+        )
+
+
+def draw_particles_batch(surf: pygame.Surface, particles: list[Particle]) -> None:
+    """Batch-draw particles using cached dot surfaces instead of per-particle draw.circle."""
+    for p in particles:
+        a = p.life / p.max_life
+        r = int(p.color[0] * a)
+        g = int(p.color[1] * a)
+        b = int(p.color[2] * a)
+        sz = max(1, int(a * 4))
+        dot = _get_particle_dot(r, g, b, sz)
+        surf.blit(dot, (int(p.x) - sz, int(p.y) - sz))
+
+
+# ── Pre-rendered bullet surfaces ────────────────────────────────────────────────
+# Bullet glow and core are the same every frame; pre-render once.
+_BULLET_GLOW_SURF: pygame.Surface | None = None
+_BULLET_CORE_SURF: pygame.Surface | None = None
+
+def _get_bullet_glow_surf() -> pygame.Surface:
+    global _BULLET_GLOW_SURF
+    if _BULLET_GLOW_SURF is None:
+        size = (B_R + 2) * 2
+        _BULLET_GLOW_SURF = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(_BULLET_GLOW_SURF, (255, 255, 255, 255), (size // 2, size // 2), B_R + 2)
+    return _BULLET_GLOW_SURF
+
+
+def _get_bullet_core_surf() -> pygame.Surface:
+    global _BULLET_CORE_SURF
+    if _BULLET_CORE_SURF is None:
+        size = max(2, (B_R - 2) * 2)
+        _BULLET_CORE_SURF = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(_BULLET_CORE_SURF, C_WHITE, (size // 2, size // 2), max(1, B_R - 2))
+    return _BULLET_CORE_SURF
+
+
 # ── Bullet ─────────────────────────────────────────────────────────────────────
 class Bullet:
     def __init__(self, x: float = 0.0, y: float = 0.0, dy: float = 0.0,
@@ -184,6 +399,11 @@ class Bullet:
         self.color = color
         self.active = active
         self.trail: list[tuple[float, float]] = []  # bullet trail positions
+        # Piercing / homing flags (set by weapon system)
+        self.piercing: bool = False
+        self.pierce_remaining: int = 0
+        self.homing: bool = False
+        self.homing_target: Any = None
 
     @property
     def alive(self) -> bool:
@@ -194,6 +414,26 @@ class Bullet:
         self.trail.append((self.x, self.y))
         if len(self.trail) > 4:
             self.trail.pop(0)
+        # Homing steering
+        if self.homing and self.homing_target is not None:
+            t = self.homing_target
+            if getattr(t, "alive", False) and getattr(t, "hp", 0) > 0:
+                import math as _m
+                adx = t.x - self.x
+                ady = t.y - self.y
+                desired_angle = _m.atan2(ady, adx)
+                speed = _m.sqrt(self.dx * self.dx + self.dy * self.dy)
+                if speed < 0.001:
+                    speed = B_SPD
+                current_angle = _m.atan2(self.dy, self.dx)
+                diff = desired_angle - current_angle
+                # Normalise to [-pi, pi]
+                diff = (diff + _m.pi) % (2 * _m.pi) - _m.pi
+                turn = 0.08  # radians per frame
+                turn = max(-turn, min(turn, diff))
+                new_angle = current_angle + turn
+                self.dx = _m.cos(new_angle) * speed
+                self.dy = _m.sin(new_angle) * speed
         self.x += self.dx
         self.y += self.dy
 
@@ -210,44 +450,87 @@ class Bullet:
                 end = self.trail[i + 1]
                 pygame.draw.line(surf, (*self.color, alpha), start, end, 2)
         
-        glow = tuple(min(255, c + 70) for c in self.color)
-        pygame.draw.circle(surf, glow, (int(self.x), int(self.y)), B_R + 2)
-        pygame.draw.circle(surf, self.color, (int(self.x), int(self.y)), B_R)
-        pygame.draw.circle(surf, C_WHITE, (int(self.x), int(self.y)), max(1, B_R - 2))
+        # Use cached glow + core surfaces tinted with bullet color
+        glow_surf = _get_bullet_glow_surf()
+        # Tint glow with bullet color
+        tinted_glow = glow_surf.copy()
+        r, g, b = self.color
+        glow_c = (min(255, r + 70), min(255, g + 70), min(255, b + 70))
+        tint = pygame.Surface(tinted_glow.get_size(), pygame.SRCALPHA)
+        tint.fill((*glow_c, 0))
+        tinted_glow.blit(tint, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        cx, cy = int(self.x), int(self.y)
+        gr = B_R + 2
+        surf.blit(tinted_glow, (cx - gr, cy - gr))
+        pygame.draw.circle(surf, self.color, (cx, cy), B_R)
+        core_surf = _get_bullet_core_surf()
+        cr = core_surf.get_width() // 2
+        surf.blit(core_surf, (cx - cr, cy - cr))
 
 
 # ── Object Pools ───────────────────────────────────────────────────────────────
+# Dynamic growth batch size when pool is exhausted
+_POOL_GROW_BATCH = 50
+
+
 class BulletPool:
-    """Pre-allocated pool of Bullet objects to avoid per-frame allocation."""
+    """Dynamically-sized pool of Bullet objects to avoid per-frame allocation.
+
+    Grows in batches when exhausted and tracks peak usage statistics.
+    """
 
     def __init__(self, size: int = 200) -> None:
         self._pool: list[Bullet] = [Bullet(active=False) for _ in range(size)]
+        self._initial_size = size
+        self.peak_usage: int = 0
+        self._active_count: int = 0
 
     def acquire(self, x: float, y: float, dy: float, color: tuple,
                 dx: float = 0.0) -> Bullet:
-        """Activate and configure a pooled bullet. Falls back to new if exhausted."""
+        """Activate and configure a pooled bullet. Grows pool if exhausted."""
         for b in self._pool:
             if not b.active:
                 b.x = x; b.y = float(y)
                 b.dx = dx; b.dy = dy
                 b.color = color
                 b.active = True
+                self._active_count += 1
+                if self._active_count > self.peak_usage:
+                    self.peak_usage = self._active_count
                 return b
-        return Bullet(x, y, dy, color, dx)
+        # Pool exhausted – grow by batch
+        self._pool.extend(Bullet(active=False) for _ in range(_POOL_GROW_BATCH))
+        b = self._pool[-1]
+        b.x = x; b.y = float(y)
+        b.dx = dx; b.dy = dy
+        b.color = color
+        b.active = True
+        self._active_count += 1
+        if self._active_count > self.peak_usage:
+            self.peak_usage = self._active_count
+        return b
 
     def release(self, bullet: Bullet) -> None:
         """Deactivate a bullet, returning it to the pool."""
-        bullet.active = False
+        if bullet.active:
+            bullet.active = False
+            self._active_count = max(0, self._active_count - 1)
 
 
 class ParticlePool:
-    """Pre-allocated pool of Particle objects to avoid per-frame allocation."""
+    """Dynamically-sized pool of Particle objects to avoid per-frame allocation.
+
+    Grows in batches when exhausted and tracks peak usage statistics.
+    """
 
     def __init__(self, size: int = 400) -> None:
         self._pool: list[Particle] = [Particle(active=False) for _ in range(size)]
+        self._initial_size = size
+        self.peak_usage: int = 0
+        self._active_count: int = 0
 
     def acquire(self, x: float, y: float, color: tuple) -> Particle:
-        """Activate and configure a pooled particle. Falls back to new if exhausted."""
+        """Activate and configure a pooled particle. Grows pool if exhausted."""
         for p in self._pool:
             if not p.active:
                 ang = random.uniform(0, 2 * math.pi)
@@ -258,12 +541,31 @@ class ParticlePool:
                 p.life = p.max_life = PART_LIFE
                 p.color = color
                 p.active = True
+                self._active_count += 1
+                if self._active_count > self.peak_usage:
+                    self.peak_usage = self._active_count
                 return p
-        return Particle(x, y, color)
+        # Pool exhausted – grow by batch
+        self._pool.extend(Particle(active=False) for _ in range(_POOL_GROW_BATCH))
+        p = self._pool[-1]
+        ang = random.uniform(0, 2 * math.pi)
+        spd = random.uniform(1.0, 5.5)
+        p.x = x; p.y = y
+        p.vx = math.cos(ang) * spd
+        p.vy = math.sin(ang) * spd
+        p.life = p.max_life = PART_LIFE
+        p.color = color
+        p.active = True
+        self._active_count += 1
+        if self._active_count > self.peak_usage:
+            self.peak_usage = self._active_count
+        return p
 
     def release(self, particle: Particle) -> None:
         """Deactivate a particle, returning it to the pool."""
-        particle.active = False
+        if particle.active:
+            particle.active = False
+            self._active_count = max(0, self._active_count - 1)
 
     def explode(self, parts: list[Particle], x: float, y: float,
                 color: tuple, n: int = 24) -> None:
@@ -298,6 +600,19 @@ class Player:
         self.trail: list[tuple[float, float]] = []  # engine trail positions
         self.shots_fired: int = 0  # statistics tracking
         self.god_mode: bool = False  # debug toggle
+        self._components = None  # lazy ECS component bag
+        # Weapon system (default: basic single bullet)
+        from .weapons import BasicWeapon
+        self.weapon: "Weapon" = BasicWeapon()
+        self._base_shoot_cd: int = P_SHOOT_CD  # baseline for upgrades
+
+    @property
+    def components(self):
+        """Lazy component bag for ECS integration."""
+        if self._components is None:
+            from .components import build_player_components
+            self._components = build_player_components(self)
+        return self._components
 
     @property
     def alive(self) -> bool:
@@ -307,29 +622,48 @@ class Player:
         hw, hh = P_W // 2 - 4, P_H // 2 - 4
         return pygame.Rect(self.x - hw, self.y - hh, hw * 2, hh * 2)
 
-    def update(self, keys, sounds: dict) -> None:
-        dx = dy = 0
-        if keys[pygame.K_LEFT] or keys[pygame.K_a]: dx -= 1
-        if keys[pygame.K_RIGHT] or keys[pygame.K_d]: dx += 1
+    def set_weapon(self, weapon: "Weapon") -> None:
+        """Swap the player's current weapon."""
+        self.weapon = weapon
+
+    def update(self, keys, sounds: dict, enemies: list | None = None,
+               input_mgr: "InputManager | None" = None) -> None:
+        # Keyboard movement (digital)
+        kx = dy = 0
+        if keys[pygame.K_LEFT] or keys[pygame.K_a]: kx -= 1
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d]: kx += 1
         if keys[pygame.K_UP] or keys[pygame.K_w]: dy -= 1
         if keys[pygame.K_DOWN] or keys[pygame.K_s]: dy += 1
 
-        if dx and dy:
-            dx *= DIAGONAL_FACTOR; dy *= DIAGONAL_FACTOR
+        # Gamepad movement (analog) via InputManager
+        dx = float(kx)
+        dy_f = float(dy)
+        if input_mgr is not None:
+            gdx, gdy = input_mgr.get_movement()
+            # Use the larger magnitude input (gamepad or keyboard)
+            if abs(gdx) > abs(dx):
+                dx = gdx
+            if abs(gdy) > abs(dy_f):
+                dy_f = gdy
+
+        # Normalise diagonal keyboard movement
+        if kx and dy and input_mgr is None or (abs(dx) > 0.9 and abs(dy_f) > 0.9 and abs(dx) < 1.1 and abs(dy_f) < 1.1):
+            dx *= DIAGONAL_FACTOR
+            dy_f *= DIAGONAL_FACTOR
 
         # Apply speed boost if active
         speed_mult = POWERUP_SPEED_MULT if PowerUpType.SPEED_BOOST in self.active_powerups else 1.0
         self.x = max(P_W / 2, min(W - P_W / 2, self.x + dx * P_SPEED * speed_mult))
-        self.y = max(P_H / 2, min(H - P_H / 2, self.y + dy * P_SPEED * speed_mult))
+        self.y = max(P_H / 2, min(H - P_H / 2, self.y + dy_f * P_SPEED * speed_mult))
 
         # Update engine trail (only when moving)
-        if dx != 0 or dy != 0:
+        if dx != 0 or dy_f != 0:
             self.trail.append((self.x, self.y))
             if len(self.trail) > 6:
                 self.trail.pop(0)
 
         # thrust animation
-        target = 0.85 if dy < 0 else (0.35 if dy > 0 else 0.18)
+        target = 0.85 if dy_f < 0 else (0.35 if dy_f > 0 else 0.18)
         self.thrust += (target - self.thrust) * 0.2
 
         # Update power-up timers
@@ -341,25 +675,19 @@ class Player:
         for ptype in expired:
             del self.active_powerups[ptype]
 
-        # shooting
+        # shooting – delegate to weapon system (keyboard Space or gamepad shoot)
+        shooting = keys[pygame.K_SPACE]
+        if input_mgr is not None:
+            shooting = shooting or input_mgr.is_shooting()
         if self.shoot_cd > 0:
             self.shoot_cd -= 1
-        if keys[pygame.K_SPACE] and self.shoot_cd == 0:
-            if PowerUpType.SPREAD_SHOT in self.active_powerups:
-                # Triple bullet spread
-                for angle in (-POWERUP_SPREAD_ANGLE, 0, POWERUP_SPREAD_ANGLE):
-                    rad = math.radians(angle)
-                    bdx = math.sin(rad) * B_SPD
-                    bdy = -math.cos(rad) * B_SPD
-                    b = self.bullet_pool.acquire(self.x, self.y - P_H / 2, bdy, C_CYAN, bdx)
-                    self.bullets.append(b)
-                self.shots_fired += 3
-            else:
-                # Single bullet
-                b = self.bullet_pool.acquire(self.x, self.y - P_H / 2, -B_SPD, C_CYAN)
+        if shooting and self.shoot_cd == 0:
+            fired = self.weapon.fire(
+                self.x, self.y - P_H / 2, self.bullet_pool, enemies)
+            for b in fired:
                 self.bullets.append(b)
-                self.shots_fired += 1
-            self.shoot_cd = P_SHOOT_CD
+            self.shots_fired += len(fired)
+            self.shoot_cd = self.weapon.cooldown
             play(sounds, "shoot")
 
         if self.invincible > 0:
@@ -392,14 +720,17 @@ class Player:
         if self.invincible > 0 and (self.invincible // 4) % 2:
             return
         
-        # Draw engine trail
+        # Draw engine trail using cached dot surfaces
         for i, (tx, ty) in enumerate(self.trail):
             alpha = int(255 * (i / len(self.trail)) * 0.3)
             size = int(8 * (i / len(self.trail)))
             if size > 0:
-                s = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
-                pygame.draw.circle(s, (0, 210, 255, alpha), (size, size), size)
-                surf.blit(s, (tx - size, ty - size))
+                key = ("trail_dot", size)
+                dot_surf = surface_cache.get_or_create(
+                    key, lambda s=size: self._make_trail_surf(s)
+                )
+                dot_surf.set_alpha(alpha)
+                surf.blit(dot_surf, (int(tx - size), int(ty - size)))
         
         _draw_player(surf, int(self.x), int(self.y), self.thrust)
         for b in self.bullets:
@@ -407,10 +738,23 @@ class Player:
         # Draw shield if active
         if self.has_shield:
             pygame.draw.circle(surf, C_PURPLE, (int(self.x), int(self.y)), 35, 3)
-            # Inner glow
-            s = pygame.Surface((70, 70), pygame.SRCALPHA)
-            pygame.draw.circle(s, (175, 55, 255, 50), (35, 35), 32)
-            surf.blit(s, (self.x - 35, self.y - 35))
+            # Inner glow (cached)
+            shield_surf = surface_cache.get_or_create(
+                "shield_glow", lambda: self._make_shield_surf()
+            )
+            surf.blit(shield_surf, (int(self.x - 35), int(self.y - 35)))
+
+    @staticmethod
+    def _make_trail_surf(size: int) -> pygame.Surface:
+        s = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+        pygame.draw.circle(s, (0, 210, 255, 255), (size, size), size)
+        return s
+
+    @staticmethod
+    def _make_shield_surf() -> pygame.Surface:
+        s = pygame.Surface((70, 70), pygame.SRCALPHA)
+        pygame.draw.circle(s, (175, 55, 255, 50), (35, 35), 32)
+        return s
 
 
 # ── Enemy entities ─────────────────────────────────────────────────────────────
@@ -435,6 +779,15 @@ class Enemy:
         self.bob_t = random.uniform(0, 2 * math.pi)
         self.bullets: list[Bullet] = []
         self.bullet_pool = bullet_pool
+        self._components = None  # lazy ECS component bag
+
+    @property
+    def components(self):
+        """Lazy component bag for ECS integration."""
+        if self._components is None:
+            from .components import build_enemy_components
+            self._components = build_enemy_components(self)
+        return self._components
 
     @property
     def alive(self) -> bool:
@@ -674,9 +1027,18 @@ class SpawnCtrl:
             if difficulty >= 3:
                 types.append("bomber")
                 weights.append(0.6)
+            if difficulty >= 4:
+                types.append("swarm")
+                weights.append(0.5)
             if difficulty >= 5:
                 types.append("sniper")
                 weights.append(0.4)
+            if difficulty >= 6:
+                types.append("stealth")
+                weights.append(0.35)
+            if difficulty >= 8:
+                types.append("shieldbearer")
+                weights.append(0.3)
             return random.choices(types, weights=weights)[0]
         return None
 
@@ -688,10 +1050,28 @@ _ENEMY_FACTORY: dict[str, type[Enemy]] = {
     "sniper": Sniper,
 }
 
+# Lazy registration flag – new enemy types are registered on first use to avoid circular imports
+_NEW_TYPES_REGISTERED = False
+
+
+def _ensure_new_types_registered() -> None:
+    global _NEW_TYPES_REGISTERED
+    if _NEW_TYPES_REGISTERED:
+        return
+    _NEW_TYPES_REGISTERED = True
+    try:
+        from .enemy_types import SwarmEnemy, StealthEnemy, ShieldBearer
+        _ENEMY_FACTORY["swarm"] = SwarmEnemy
+        _ENEMY_FACTORY["stealth"] = StealthEnemy
+        _ENEMY_FACTORY["shieldbearer"] = ShieldBearer
+    except ImportError:
+        pass  # enemy_types module not available
+
 
 def create_enemy(enemy_type: str, difficulty: float,
                  bullet_pool: BulletPool,
                  config: GameConfig | None = None) -> Enemy:
     """Factory function to create an enemy of the given type."""
+    _ensure_new_types_registered()
     cls = _ENEMY_FACTORY.get(enemy_type, StandardEnemy)
     return cls(difficulty, bullet_pool, config)

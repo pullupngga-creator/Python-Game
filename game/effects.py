@@ -13,6 +13,7 @@ class ScreenEffects:
     __slots__ = (
         "chromatic_offset", "_chromatic_decay",
         "_vignette_surf", "_vignette_intense_surf",
+        "_r_surf", "_b_surf",
     )
 
     def __init__(self) -> None:
@@ -22,6 +23,12 @@ class ScreenEffects:
         # Pre-render vignette surfaces (dark edges)
         self._vignette_surf = self._build_vignette(alpha=50)
         self._vignette_intense_surf = self._build_vignette(alpha=120)
+
+        # Pre-allocate chromatic aberration surfaces (reused every frame)
+        self._r_surf = pygame.Surface((W, H), pygame.SRCALPHA)
+        self._r_surf.fill((255, 0, 0, 30))
+        self._b_surf = pygame.Surface((W, H), pygame.SRCALPHA)
+        self._b_surf.fill((0, 0, 255, 30))
 
     # ── Triggers ──────────────────────────────────────────────────────────
 
@@ -57,13 +64,9 @@ class ScreenEffects:
         offset = int(self.chromatic_offset)
         if offset < 1:
             return
-        # Create a tinted copy shifted left (red) and right (blue)
-        r_surf = pygame.Surface((W, H), pygame.SRCALPHA)
-        r_surf.fill((255, 0, 0, 30))
-        b_surf = pygame.Surface((W, H), pygame.SRCALPHA)
-        b_surf.fill((0, 0, 255, 30))
-        surf.blit(r_surf, (-offset, 0), special_flags=pygame.BLEND_ADD)
-        surf.blit(b_surf, (offset, 0), special_flags=pygame.BLEND_ADD)
+        # Reuse pre-allocated surfaces instead of creating new ones each frame
+        surf.blit(self._r_surf, (-offset, 0), special_flags=pygame.BLEND_ADD)
+        surf.blit(self._b_surf, (offset, 0), special_flags=pygame.BLEND_ADD)
 
     # ── Vignette builder ─────────────────────────────────────────────────
 

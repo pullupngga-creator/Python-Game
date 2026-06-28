@@ -3,8 +3,41 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from typing import TypedDict
+
+from .logger import get_logger
+
+
+class ConfigData(TypedDict):
+    """Typed dictionary for configuration file data."""
+    difficulty: str
+    sfx_volume: float
+    music_volume: float
+
+
+class StatsData(TypedDict):
+    """Typed dictionary for statistics data."""
+    enemies_killed: int
+    shots_fired: int
+    max_combo: int
+    powerups_collected: int
+    time_survived: int
+
+
+class HighScoreData(TypedDict):
+    """Typed dictionary for high score data."""
+    high_score: int
+
+
+class AchievementData(TypedDict):
+    """Typed dictionary for achievement data."""
+    id: str
+    name: str
+    description: str
+    color: tuple[int, int, int]
 
 from .constants import (
     BOMBER_HP_BASE, BOMBER_SHOOT_INTERVAL, BOSS_HP_BASE,
@@ -165,7 +198,7 @@ class GameConfig:
     # Factory ────────────────────────────────────────────────────────────────
 
     @classmethod
-    def for_difficulty(cls, preset: DifficultyPreset, **overrides: object) -> GameConfig:
+    def for_difficulty(cls, preset: DifficultyPreset, **overrides: float | str | int) -> GameConfig:
         """Create a GameConfig for the given difficulty preset."""
         cfg = cls(difficulty=preset)
         for k, v in overrides.items():
@@ -177,29 +210,50 @@ class GameConfig:
 
     def save(self) -> None:
         """Persist player preferences to disk."""
+        logger = get_logger()
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        data = {
+        data: ConfigData = {
             "difficulty": self.difficulty.name,
             "sfx_volume": self.sfx_volume,
             "music_volume": self.music_volume,
         }
         try:
             CONFIG_FILE.write_text(json.dumps(data, indent=2))
-        except IOError:
-            pass
+            logger.debug(f"Configuration saved to {CONFIG_FILE}")
+        except (IOError, OSError, PermissionError) as e:
+            logger.warning(f"Failed to save configuration: {e}")
 
     @classmethod
     def load(cls) -> GameConfig:
         """Load saved preferences, falling back to defaults."""
+        logger = get_logger()
         try:
-            data = json.loads(CONFIG_FILE.read_text())
+            if not CONFIG_FILE.exists():
+                logger.debug("Config file not found, using defaults")
+                return cls()
+            raw = CONFIG_FILE.read_text()
+            if not raw.strip():
+                logger.debug("Config file is empty, using defaults")
+                return cls()
+            data = json.loads(raw)
             if not isinstance(data, dict):
+                logger.warning(f"Invalid configuration format in {CONFIG_FILE}")
                 return cls()
             preset_name = data.get("difficulty", "normal")
             preset = PRESET_MAP.get(preset_name, NORMAL)
             cfg = cls(difficulty=preset)
-            cfg.sfx_volume = float(data.get("sfx_volume", 0.8))
-            cfg.music_volume = float(data.get("music_volume", 0.8))
+            cfg.sfx_volume = cls._clamp_volume(data.get("sfx_volume", 0.8))
+            cfg.music_volume = cls._clamp_volume(data.get("music_volume", 0.8))
+            logger.debug(f"Configuration loaded from {CONFIG_FILE}")
             return cfg
-        except (FileNotFoundError, json.JSONDecodeError, IOError, ValueError):
+        except (FileNotFoundError, json.JSONDecodeError, IOError, ValueError,
+                PermissionError) as e:
+            logger.debug(f"Using default configuration: {e}")
             return cls()
+
+    @staticmethod
+    def _clamp_volume(value: float) -> float:
+        """Clamp a volume value to the valid 0.0-1.0 range."""
+        if not isinstance(value, (int, float)) or value != value:  # NaN check
+            return 0.8
+        return max(0.0, min(1.0, float(value)))

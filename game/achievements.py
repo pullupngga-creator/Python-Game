@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .logger import get_logger
+
 from .constants import (
     C_CYAN, C_GREEN, C_ORANGE, C_PINK, C_PURPLE, C_RED, C_WHITE, C_YELLOW,
+    TOAST_DURATION,
 )
 
 
@@ -56,33 +60,45 @@ class AchievementManager:
         self._pending_toasts: list[Achievement] = []
         self._toast_timer: int = 0
         self._current_toast: Achievement | None = None
+        self._dirty: bool = False  # True when an achievement was unlocked since last save
         self.load_progress()
 
     # ── Persistence ───────────────────────────────────────────────────────
 
     def load_progress(self) -> None:
         """Load unlocked achievements from disk."""
+        logger = get_logger()
         try:
-            data = json.loads(ACHIEVEMENTS_FILE.read_text())
+            raw = ACHIEVEMENTS_FILE.read_text()
+            if not raw.strip():
+                logger.debug("Achievements file is empty, using defaults")
+                return
+            data = json.loads(raw)
             if isinstance(data, dict):
                 for aid, unlocked in data.items():
-                    if aid in self.achievements and unlocked:
+                    if aid in self.achievements and unlocked is True:
                         self.achievements[aid].unlocked = True
-        except (FileNotFoundError, json.JSONDecodeError, IOError):
-            pass
+                logger.debug(f"Achievements loaded from {ACHIEVEMENTS_FILE}")
+        except (FileNotFoundError, json.JSONDecodeError, IOError) as e:
+            logger.debug(f"Failed to load achievements: {e}")
 
     def save_progress(self) -> None:
-        """Persist unlocked achievements to disk."""
+        """Persist unlocked achievements to disk (only if dirty)."""
+        logger = get_logger()
+        if not self._dirty:
+            return
         ACHIEVEMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         data = {a.id: a.unlocked for a in self.achievements.values()}
         try:
             ACHIEVEMENTS_FILE.write_text(json.dumps(data, indent=2))
-        except IOError:
-            pass
+            self._dirty = False
+            logger.debug(f"Achievements saved to {ACHIEVEMENTS_FILE}")
+        except (IOError, OSError, PermissionError) as e:
+            logger.warning(f"Failed to save achievements: {e}")
 
     # ── Checking ──────────────────────────────────────────────────────────
 
-    def check(self, event_type: str, data: dict | None = None) -> None:
+    def check(self, event_type: str, data: dict[str, int | bool] | None = None) -> None:
         """Check if an event triggers any achievements.
 
         Supported event types:
@@ -94,7 +110,7 @@ class AchievementManager:
           - "powerup"      (data: {"total": int})
         """
         data = data or {}
-        checks: dict[str, callable] = {
+        checks: dict[str, callable[[], bool]] = {
             "first_blood": lambda: data.get("total", 0) >= 1,
             "combo_5": lambda: data.get("count", 0) >= 5,
             "combo_8": lambda: data.get("count", 0) >= 8,
@@ -120,7 +136,10 @@ class AchievementManager:
                 check_fn = checks.get(ach_id)
                 if check_fn and check_fn():
                     ach.unlocked = True
+                    self._dirty = True
                     self._pending_toasts.append(ach)
+                    # Auto-persist immediately on unlock
+                    self.save_progress()
 
     # ── Toast notifications ───────────────────────────────────────────────
 
@@ -133,7 +152,7 @@ class AchievementManager:
 
         if self._current_toast is None and self._pending_toasts:
             self._current_toast = self._pending_toasts.pop(0)
-            self._toast_timer = 180  # 3 seconds at 60 FPS
+            self._toast_timer = TOAST_DURATION
 
     def get_current_toast(self) -> Achievement | None:
         return self._current_toast

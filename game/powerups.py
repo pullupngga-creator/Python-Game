@@ -16,7 +16,15 @@ class PowerUpType:
     SHIELD = "shield"
     HEALTH = "health"
     SPEED_BOOST = "speed_boost"
+    # Weapon power-ups (swap weapon for a duration)
+    WEAPON_SPREAD = "weapon_spread"
+    WEAPON_PIERCING = "weapon_piercing"
+    WEAPON_RAPID = "weapon_rapid"
+    WEAPON_HOMING = "weapon_homing"
 
+
+# Duration for weapon power-ups (30 seconds at 60 FPS)
+WEAPON_POWERUP_DURATION = 30 * 60
 
 # Power-up configurations
 _POWERUP_CONFIG = {
@@ -39,6 +47,26 @@ _POWERUP_CONFIG = {
         "color": C_ORANGE,
         "duration": 6 * 60,  # 6 seconds at 60 FPS
         "shape": "diamond",
+    },
+    PowerUpType.WEAPON_SPREAD: {
+        "color": C_GREEN,
+        "duration": WEAPON_POWERUP_DURATION,
+        "shape": "star",
+    },
+    PowerUpType.WEAPON_PIERCING: {
+        "color": C_PURPLE,
+        "duration": WEAPON_POWERUP_DURATION,
+        "shape": "star",
+    },
+    PowerUpType.WEAPON_RAPID: {
+        "color": C_CYAN,
+        "duration": WEAPON_POWERUP_DURATION,
+        "shape": "star",
+    },
+    PowerUpType.WEAPON_HOMING: {
+        "color": C_ORANGE,
+        "duration": WEAPON_POWERUP_DURATION,
+        "shape": "star",
     },
 }
 
@@ -122,14 +150,30 @@ class PowerUp:
             pygame.draw.polygon(surf, color, points)
             pygame.draw.polygon(surf, C_WHITE, points, 2)
 
+        elif shape == "star":
+            # 5-pointed rotating star (weapon power-ups)
+            points = []
+            for i in range(10):
+                angle = self.rotation + i * (math.pi / 5)
+                r = size if i % 2 == 0 else size * 0.45
+                px = cx + math.cos(angle) * r
+                py = cy + math.sin(angle) * r
+                points.append((px, py))
+            pygame.draw.polygon(surf, color, points)
+            pygame.draw.polygon(surf, C_WHITE, points, 2)
+
 
 def random_powerup_type() -> str:
     """Return a random power-up type with weighted probabilities."""
     weights = {
-        PowerUpType.SPREAD_SHOT: 0.3,
-        PowerUpType.SHIELD: 0.2,
-        PowerUpType.HEALTH: 0.3,
-        PowerUpType.SPEED_BOOST: 0.2,
+        PowerUpType.SPREAD_SHOT: 0.2,
+        PowerUpType.SHIELD: 0.15,
+        PowerUpType.HEALTH: 0.25,
+        PowerUpType.SPEED_BOOST: 0.15,
+        PowerUpType.WEAPON_SPREAD: 0.07,
+        PowerUpType.WEAPON_PIERCING: 0.07,
+        PowerUpType.WEAPON_RAPID: 0.06,
+        PowerUpType.WEAPON_HOMING: 0.05,
     }
     types = list(weights.keys())
     probs = list(weights.values())

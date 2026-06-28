@@ -70,7 +70,7 @@ class Boss:
         self.x = max(self._w, min(W - self._w, self.x))
 
         # Attack patterns based on HP phase
-        hp_ratio = self.hp / self.max_hp
+        hp_ratio = self.hp / self.max_hp if self.max_hp else 0.0
         self._attack_timer += 1
 
         if hp_ratio > 0.66:
@@ -166,6 +166,7 @@ class WaveManager:
         self.banner_timer = 0
         self.showing_banner = False
         self.boss_incoming = False
+        self._boss_spawned = False  # guard: only spawn boss once per boss wave
         self.enemies_spawned = 0
         self.enemies_to_spawn = 0
         self.spawn_interval = 60
@@ -176,6 +177,7 @@ class WaveManager:
         self.banner_timer = 180  # 3 seconds
         self.showing_banner = True
         self.boss_incoming = (wave_num % 5 == 0)
+        self._boss_spawned = False
         
         if self.boss_incoming:
             self.enemies_to_spawn = 0
@@ -201,8 +203,9 @@ class WaveManager:
             return False, None
 
         if self.boss_incoming:
-            # Boss spawns immediately after banner
-            if not self.showing_banner:
+            # Boss spawns once after banner ends, guarded by _boss_spawned flag
+            if not self._boss_spawned:
+                self._boss_spawned = True
                 return True, "boss"
             return False, None
 
